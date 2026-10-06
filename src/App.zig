@@ -542,6 +542,37 @@ fn surfaceMessage(self: *App, surface_id: u64, msg: apprt.surface.Message) !void
     try surface.handleMessage(msg);
 }
 
+test "missing surface releases accepted owning messages" {
+    const testing = std.testing;
+    const Requests = struct {
+        fn create(comptime T: type, alloc: Allocator) !*T {
+            var arena = std.heap.ArenaAllocator.init(alloc);
+            errdefer arena.deinit();
+            const result = try arena.allocator().create(T);
+            result.* = undefined;
+            result.arena = arena;
+            return result;
+        }
+    };
+    var app: App = undefined;
+    app.surfaces = .empty;
+    const bytes: [300]u8 = @splat('a');
+    for (0..4) |case| {
+        const alloc = testing.allocator;
+        const message: apprt.surface.Message = switch (case) {
+            0 => .{ .clipboard_write = .{ .clipboard_type = .standard, .req = try .init(alloc, @as([]const u8, &bytes)) } },
+            1 => .{ .pwd_change = try .init(alloc, @as([]const u8, &bytes)) },
+            2 => .{ .kitty_clipboard_read = try Requests.create(apprt.ClipboardRequest.KittyRead, alloc) },
+            3 => .{ .kitty_clipboard_write = try Requests.create(apprt.ClipboardRequest.KittyWrite, alloc) },
+            else => unreachable,
+        };
+        var mailbox: Mailbox.Queue = .{};
+        try testing.expect(mailbox.push(global.io(), .{ .surface_message = .{ .surface_id = 1, .message = message } }, .instant) != 0);
+        const accepted = mailbox.pop(global.io()).?.surface_message.message;
+        try app.surfaceMessage(1, accepted);
+    }
+}
+
 fn hasSurface(self: *const App, surface: *const Surface) bool {
     for (self.surfaces.items) |v| {
         if (v.core() == surface) return true;
